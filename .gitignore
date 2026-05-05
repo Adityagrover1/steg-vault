@@ -1,0 +1,5 @@
+.venv/
+uploads/
+.DS_store
+__pycache__/
+
