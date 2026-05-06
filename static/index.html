@@ -274,6 +274,20 @@
       margin-bottom: 0.65rem;
     }
 
+    /* ── progress bar ── */
+    .progress-wrap {
+      height: 6px;
+      width: 100%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, var(--border) 0%, var(--accent) 50%, var(--border) 100%);
+      background-size: 200% 100%;
+      animation: shimmer 1.2s linear infinite;
+    }
+    @keyframes shimmer {
+      0%   { background-position: 100% 0; }
+      100% { background-position: -100% 0; }
+    }
+
     /* ── divider ── */
     .divider {
       height: 1px;
@@ -328,6 +342,8 @@
     </div>
 
     <div id="enc-alert"></div>
+
+    <div id="enc-progress" class="progress-wrap" hidden></div>
 
     <button class="btn-primary" id="enc-btn" onclick="doEncrypt()">Encrypt &amp; Hide</button>
 
@@ -470,8 +486,10 @@
     }
 
     const btn = document.getElementById('enc-btn');
+    const progress = document.getElementById('enc-progress');
     btn.disabled = true;
     btn.textContent = 'Encrypting…';
+    progress.hidden = false;
 
     const form = new FormData();
     form.append('data',  message);
@@ -495,6 +513,7 @@
     } finally {
       btn.disabled = false;
       btn.textContent = 'Encrypt & Hide';
+      progress.hidden = true;
     }
   }
 
