@@ -4,8 +4,6 @@ from fastapi.responses import FileResponse
 from cryptography.fernet import Fernet
 from stegano import lsb
 import base64, json, os, wave
-import cv2
-import numpy as np
 
 app = FastAPI()
 
@@ -40,20 +38,16 @@ def _rotr(x: int, n: int) -> int:
     return ((x >> n) | (x << (32 - n))) & 0xFFFFFFFF
 
 def sha256(data: bytes) -> bytes:
-    #pre-processing: padding
     msg = bytearray(data)
     bit_len = len(data) * 8
-    msg.append(0x80)                          # append 1 bit (as 0x80 byte)
+    msg.append(0x80)
     while len(msg) % 64 != 56:
         msg.append(0x00)
-    msg += bit_len.to_bytes(8, "big")         # append original length as 64-bit big-endian
+    msg += bit_len.to_bytes(8, "big")
 
-    #process each 512-bit (64-byte) chunk
     h = list(_H0)
     for i in range(0, len(msg), 64):
         chunk = msg[i : i + 64]
-
-        # build message schedule: 16 words from chunk, expanded to 64
         w = [int.from_bytes(chunk[j : j + 4], "big") for j in range(0, 64, 4)]
         for j in range(16, 64):
             s0 = _rotr(w[j-15], 7)  ^ _rotr(w[j-15], 18) ^ (w[j-15] >> 3)
@@ -61,16 +55,13 @@ def sha256(data: bytes) -> bytes:
             w.append((w[j-16] + s0 + w[j-7] + s1) & 0xFFFFFFFF)
 
         a, b, c, d, e, f, g, hh = h
-
-        # 64 compression rounds
         for j in range(64):
-            S1   = _rotr(e, 6)  ^ _rotr(e, 11) ^ _rotr(e, 25)
-            ch   = (e & f) ^ (~e & g)
+            S1    = _rotr(e, 6)  ^ _rotr(e, 11) ^ _rotr(e, 25)
+            ch    = (e & f) ^ (~e & g)
             temp1 = (hh + S1 + ch + _K[j] + w[j]) & 0xFFFFFFFF
-            S0   = _rotr(a, 2)  ^ _rotr(a, 13) ^ _rotr(a, 22)
-            maj  = (a & b) ^ (a & c) ^ (b & c)
+            S0    = _rotr(a, 2)  ^ _rotr(a, 13) ^ _rotr(a, 22)
+            maj   = (a & b) ^ (a & c) ^ (b & c)
             temp2 = (S0 + maj) & 0xFFFFFFFF
-
             hh, g, f, e = g, f, e, (d + temp1) & 0xFFFFFFFF
             d,  c, b, a = c, b, a, (temp1 + temp2) & 0xFFFFFFFF
 
@@ -79,24 +70,25 @@ def sha256(data: bytes) -> bytes:
     return b"".join(x.to_bytes(4, "big") for x in h)
 
 
-#HMAC-SHA256
+# ── HMAC-SHA256
 
 def hmac_sha256(key: bytes, msg: bytes) -> bytes:
     block = 64
     if len(key) > block:
         key = sha256(key)
-    key = key.ljust(block, b"\x00")          # pad key to block size
-    o_key = bytes(b ^ 0x5C for b in key)     # outer padded key
-    i_key = bytes(b ^ 0x36 for b in key)     # inner padded key
+    key = key.ljust(block, b"\x00")
+    o_key = bytes(b ^ 0x5C for b in key)
+    i_key = bytes(b ^ 0x36 for b in key)
     return sha256(o_key + sha256(i_key + msg))
 
 
-#file integrity using custom SHA-256
+# ── file integrity using custom SHA-256
 
 def _hash(path: str) -> str:
     with open(path, "rb") as f:
         data = f.read()
     return sha256(data).hex()
+
 
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -104,19 +96,16 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 
+# ── helpers
+
 def _fix_b64(s: str) -> str:
     r = len(s) % 4
     return s + "=" * (4 - r) if r else s
 
 def _split(key: bytes) -> list[str]:
     b64 = base64.urlsafe_b64encode(key).decode()
-    n, rem = len(b64) // 3, len(b64) % 3
-    parts, i = [], 0
-    for k in range(3):
-        size = n + (1 if k < rem else 0)
-        parts.append(b64[i : i + size])
-        i += size
-    return parts
+    n = len(b64) // 3
+    return [b64[:n], b64[n:2*n], b64[2*n:]]
 
 def _join(parts: list[str]) -> bytes:
     return base64.urlsafe_b64decode(_fix_b64("".join(parts).strip()))
@@ -126,7 +115,7 @@ async def _save(file: UploadFile, path: str) -> None:
         f.write(await file.read())
 
 
-#steganography
+# ── steganography
 
 def img_hide(src: str, secret: str, dst: str) -> None:
     lsb.hide(src, secret).save(dst)
@@ -151,53 +140,8 @@ def aud_reveal(path: str) -> str:
     bits = "".join(str(frames[i] & 1) for i in range(16, 16 + n * 8))
     return "".join(chr(int(bits[i : i + 8], 2)) for i in range(0, len(bits), 8)).strip()
 
-def vid_hide(src: str, secret: str, dst: str) -> None:
-    cap = cv2.VideoCapture(src)
-    if not cap.isOpened():
-        raise ValueError("Cannot open video file")
-    W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    bits = format(len(secret), "032b") + "".join(format(ord(c), "08b") for c in secret)
-    ret, frame = cap.read()
-    if not ret:
-        cap.release()
-        raise ValueError("Cannot read first video frame")
-    rest = []
-    while True:
-        ok, f = cap.read()
-        if not ok:
-            break
-        rest.append(f)
-    cap.release()
 
-    flat = frame.flatten().copy()
-    for i, b in enumerate(bits):
-        flat[i] = (int(flat[i]) & 0xFE) | int(b)
-
-    writer = cv2.VideoWriter(dst, cv2.VideoWriter_fourcc(*"png "), fps, (W, H))
-    if not writer.isOpened():
-        writer = cv2.VideoWriter(dst, cv2.VideoWriter_fourcc(*"ffv1"), fps, (W, H))
-    writer.write(flat.reshape(frame.shape))
-    for f in rest:
-        writer.write(f)
-    writer.release()
-
-def vid_reveal(path: str) -> str:
-    cap = cv2.VideoCapture(path)
-    ret, frame = cap.read()
-    cap.release()
-    if not ret:
-        raise ValueError("Cannot read video")
-    flat = frame.flatten()
-    n = int("".join(str(int(flat[i]) & 1) for i in range(32)), 2)
-    if n == 0 or n > 1000:
-        raise ValueError("Invalid embedded key length in video")
-    bits = "".join(str(int(flat[i]) & 1) for i in range(32, 32 + n * 8))
-    return "".join(chr(int(bits[i : i + 8], 2)) for i in range(0, len(bits), 8)).strip()
-
-
-#routes
+# ── routes
 
 @app.get("/")
 async def index():
@@ -207,53 +151,52 @@ async def index():
 async def encrypt(
     data: str = Form(...),
     image: UploadFile = File(...),
-    video: UploadFile = File(...),
+    image2: UploadFile = File(...),
     audio: UploadFile = File(...),
 ):
     key = Fernet.generate_key()
     encrypted = Fernet(key).encrypt(data.encode()).decode()
     parts = _split(key)
 
-    vid_ext = os.path.splitext(video.filename or "")[1] or ".mp4"
-    img_in  = os.path.join(UPLOAD_DIR, "in_image.png")
-    vid_in  = os.path.join(UPLOAD_DIR, f"in_video{vid_ext}")
-    aud_in  = os.path.join(UPLOAD_DIR, "in_audio.wav")
-    img_out = os.path.join(UPLOAD_DIR, "encoded_image.png")
-    vid_out = os.path.join(UPLOAD_DIR, "encoded_video.avi")
-    aud_out = os.path.join(UPLOAD_DIR, "encoded_audio.wav")
+    img_in   = os.path.join(UPLOAD_DIR, "in_image.png")
+    img2_in  = os.path.join(UPLOAD_DIR, "in_image2.png")
+    aud_in   = os.path.join(UPLOAD_DIR, "in_audio.wav")
+    img_out  = os.path.join(UPLOAD_DIR, "encoded_image.png")
+    img2_out = os.path.join(UPLOAD_DIR, "encoded_image2.png")
+    aud_out  = os.path.join(UPLOAD_DIR, "encoded_audio.wav")
 
-    await _save(image, img_in)
-    await _save(video, vid_in)
-    await _save(audio, aud_in)
+    await _save(image,  img_in)
+    await _save(image2, img2_in)
+    await _save(audio,  aud_in)
 
     try:
-        img_hide(img_in, parts[0], img_out)
-        vid_hide(vid_in, parts[1], vid_out)
-        aud_hide(aud_in, parts[2], aud_out)
+        img_hide(img_in,  parts[0], img_out)
+        img_hide(img2_in, parts[1], img2_out)
+        aud_hide(aud_in,  parts[2], aud_out)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
     envelope = base64.urlsafe_b64encode(json.dumps({
         "msg": encrypted,
         "hashes": {
-            "img": _hash(img_out),
-            "vid": _hash(vid_out),
-            "aud": _hash(aud_out),
+            "img":  _hash(img_out),
+            "img2": _hash(img2_out),
+            "aud":  _hash(aud_out),
         },
     }).encode()).decode()
 
     return {
-        "ciphertext":    envelope,
-        "encoded_image": "/download/encoded_image.png",
-        "encoded_video": "/download/encoded_video.avi",
-        "encoded_audio": "/download/encoded_audio.wav",
+        "ciphertext":     envelope,
+        "encoded_image":  "/download/encoded_image.png",
+        "encoded_image2": "/download/encoded_image2.png",
+        "encoded_audio":  "/download/encoded_audio.wav",
     }
 
 @app.post("/decrypt")
 async def decrypt(
     ciphertext: str = Form(...),
     encoded_image: UploadFile = File(...),
-    encoded_video: UploadFile = File(...),
+    encoded_image2: UploadFile = File(...),
     encoded_audio: UploadFile = File(...),
 ):
     try:
@@ -262,25 +205,24 @@ async def decrypt(
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid ciphertext format")
 
-    vid_ext = os.path.splitext(encoded_video.filename or "")[1] or ".avi"
-    img_path = os.path.join(UPLOAD_DIR, "dec_image.png")
-    vid_path = os.path.join(UPLOAD_DIR, f"dec_video{vid_ext}")
-    aud_path = os.path.join(UPLOAD_DIR, "dec_audio.wav")
+    img_path  = os.path.join(UPLOAD_DIR, "dec_image.png")
+    img2_path = os.path.join(UPLOAD_DIR, "dec_image2.png")
+    aud_path  = os.path.join(UPLOAD_DIR, "dec_audio.wav")
 
-    await _save(encoded_image, img_path)
-    await _save(encoded_video, vid_path)
-    await _save(encoded_audio, aud_path)
+    await _save(encoded_image,  img_path)
+    await _save(encoded_image2, img2_path)
+    await _save(encoded_audio,  aud_path)
 
     for actual, expected, name in [
-        (_hash(img_path), hashes["img"], "Image"),
-        (_hash(vid_path), hashes["vid"], "Video"),
-        (_hash(aud_path), hashes["aud"], "Audio"),
+        (_hash(img_path),  hashes["img"],  "Image 1"),
+        (_hash(img2_path), hashes["img2"], "Image 2"),
+        (_hash(aud_path),  hashes["aud"],  "Audio"),
     ]:
         if actual != expected:
             raise HTTPException(status_code=403, detail=f"{name} file has been tampered with")
 
     try:
-        parts = [img_reveal(img_path), vid_reveal(vid_path), aud_reveal(aud_path)]
+        parts = [img_reveal(img_path), img_reveal(img2_path), aud_reveal(aud_path)]
         key   = _join(parts)
         text  = Fernet(key).decrypt(msg.encode()).decode()
     except Exception as e:
@@ -290,7 +232,7 @@ async def decrypt(
 
 @app.get("/download/{filename}")
 async def download(filename: str):
-    filename = os.path.basename(filename)  # prevent path traversal
+    filename = os.path.basename(filename)
     path = os.path.join(UPLOAD_DIR, filename)
     if not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="File not found")

@@ -2,6 +2,8 @@
 
 A FastAPI backend that encrypts a message with Fernet, splits the key into three fragments, and hides each fragment inside a different media file using LSB steganography. Recovering the message requires all three carrier files and the ciphertext envelope.
 
+SHA-256 and HMAC-SHA256 are implemented from scratch in `backend.py` — no `hashlib` dependency. Fernet (AES-128-CBC) is used via the `cryptography` library; steganography for images via `stegano`, audio and video via custom bit-manipulation code.
+
 ## Running
 
 ```bash
@@ -129,35 +131,87 @@ The length header is 32 bits here (vs 16 for audio), supporting up to ~4 billion
 
 ---
 
+## SHA-256 (implemented from scratch)
+
+SHA-256 is used for file integrity verification. The implementation lives entirely in `backend.py` with no `hashlib` dependency.
+
+**Algorithm structure:**
+
+SHA-256 operates on 512-bit (64-byte) blocks. Before processing, the message is padded to a multiple of 512 bits:
+
+```
+original message | 0x80 | zero bytes | 64-bit big-endian length
+                  ←────────── total length ≡ 0 mod 512 ──────────────→
+```
+
+Two sets of constants drive the algorithm — both derived from irrational numbers to ensure no hidden structure (the "nothing up my sleeve" principle):
+
+```python
+_K  = [...]  # 64 constants: first 32 bits of cbrt(first 64 primes)
+_H0 = [...]  # 8 initial hash values: first 32 bits of sqrt(first 8 primes)
+```
+
+For each 64-byte chunk, a **message schedule** of 64 words is built — the first 16 come directly from the chunk, the rest are derived via two sigma functions:
+
+```python
+s0 = rotr(w[j-15], 7) ^ rotr(w[j-15], 18) ^ (w[j-15] >> 3)
+s1 = rotr(w[j-2], 17) ^ rotr(w[j-2],  19) ^ (w[j-2]  >> 10)
+w[j] = (w[j-16] + s0 + w[j-7] + s1) & 0xFFFFFFFF
+```
+
+Then 64 **compression rounds** update 8 working variables `(a,b,c,d,e,f,g,h)` using the schedule words, round constants, and two more non-linear functions:
+
+```python
+ch  = (e & f) ^ (~e & g)          # choice: e selects between f and g
+maj = (a & b) ^ (a & c) ^ (b & c) # majority vote of a, b, c
+
+S1    = rotr(e, 6)  ^ rotr(e, 11) ^ rotr(e, 25)
+S0    = rotr(a, 2)  ^ rotr(a, 13) ^ rotr(a, 22)
+temp1 = h + S1 + ch + K[j] + w[j]
+temp2 = S0 + maj
+```
+
+After all chunks are processed, the 8 accumulated 32-bit values are concatenated to form the 256-bit digest.
+
+---
+
+## HMAC-SHA256 (implemented from scratch)
+
+HMAC provides message authentication — it proves a hash was produced by someone who holds the key, not just anyone who can run SHA-256.
+
+```python
+def hmac_sha256(key: bytes, msg: bytes) -> bytes:
+    block = 64
+    if len(key) > block:
+        key = sha256(key)          # compress long keys
+    key = key.ljust(block, b"\x00")
+    o_key = bytes(b ^ 0x5C for b in key)   # outer pad
+    i_key = bytes(b ^ 0x36 for b in key)   # inner pad
+    return sha256(o_key + sha256(i_key + msg))
+```
+
+The two XOR constants (`0x5C` = `opad`, `0x36` = `ipad`) are defined in RFC 2104. The double-hash construction prevents length-extension attacks that would be possible against a naive `SHA256(key || msg)`.
+
+HMAC-SHA256 is exposed in the codebase as a utility function and is what the Fernet token uses internally for its authentication tag.
+
+---
+
 ## Secure Envelope
 
-After encoding, the server builds a tamper-evident envelope that travels alongside the three carrier files:
+After encoding, the server builds a tamper-evident envelope using the custom SHA-256 implementation:
 
 ```python
 envelope = base64.urlsafe_b64encode(json.dumps({
     "msg": encrypted,          # Fernet token (Base64)
     "hashes": {
-        "img": _hash(img_out), # SHA-256 of encoded image
-        "vid": _hash(vid_out), # SHA-256 of encoded video
-        "aud": _hash(aud_out), # SHA-256 of encoded audio
+        "img": _hash(img_out), # custom SHA-256 of encoded image
+        "vid": _hash(vid_out), # custom SHA-256 of encoded video
+        "aud": _hash(aud_out), # custom SHA-256 of encoded audio
     },
 }).encode()).decode()
 ```
 
-**What `_hash` does:**
-
-```python
-def _hash(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(4096), b""):
-            h.update(chunk)
-    return h.hexdigest()
-```
-
-SHA-256 is computed over the full file byte stream in 4 KB chunks. The hex digest is 64 characters (256 bits).
-
-The envelope is a single Base64url string the user copies and stores. It contains the ciphertext but **not** the key — the key lives only in the three carrier files.
+`_hash` reads the full file and passes it to the custom `sha256()`, returning a 64-character hex digest (256 bits). The envelope is a single Base64url string the user copies and stores. It contains the ciphertext but **not** the key — the key lives only in the three carrier files.
 
 ---
 
@@ -211,7 +265,7 @@ Ciphertext envelope + 3 encoded files
 |---|---|
 | Confidentiality | AES-128-CBC via Fernet |
 | Message integrity | HMAC-SHA256 inside Fernet token |
-| File integrity | SHA-256 hash stored in envelope |
+| File integrity | SHA-256 (custom implementation) hash stored in envelope |
 | Key distribution | 3-of-3 split across separate media files |
 | Steganographic cover | LSB substitution — no visible artefacts |
 | Key non-persistence | Key never written to disk in plaintext |

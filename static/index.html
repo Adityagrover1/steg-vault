@@ -301,7 +301,7 @@
 
   <header>
     <h1>Secure Key Sharing</h1>
-    <p>Encrypt a message and distribute its key across an image, a video, and an audio file via LSB steganography.</p>
+    <p>Encrypt a message and distribute its key across two images and an audio file via LSB steganography.</p>
   </header>
 
   <div class="tabs">
@@ -323,13 +323,13 @@
         <div class="file-box">
           <input type="file" id="e-img" accept=".png" onchange="markFile(this,'lbl-e-img')">
           <div class="file-label" id="lbl-e-img">
-            <span class="icon">🖼️</span><span>PNG image</span>
+            <span class="icon">🖼️</span><span>PNG image 1</span>
           </div>
         </div>
         <div class="file-box">
-          <input type="file" id="e-vid" accept="video/*" onchange="markFile(this,'lbl-e-vid')">
-          <div class="file-label" id="lbl-e-vid">
-            <span class="icon">🎥</span><span>Video</span>
+          <input type="file" id="e-img2" accept=".png" onchange="markFile(this,'lbl-e-img2')">
+          <div class="file-label" id="lbl-e-img2">
+            <span class="icon">🖼️</span><span>PNG image 2</span>
           </div>
         </div>
         <div class="file-box">
@@ -349,7 +349,7 @@
 
     <div id="enc-result" hidden>
       <div class="card">
-        <div class="card-label">Ciphertext envelope — keep this alongside the three files</div>
+        <div class="card-label">Ciphertext envelope — keep this alongside both files</div>
         <div class="mono-box" id="cipher-display"></div>
         <button class="btn-ghost" onclick="copyText('cipher-display', this, 'Copy ciphertext')">Copy ciphertext</button>
       </div>
@@ -357,10 +357,10 @@
         <div class="card-label">Download encoded files</div>
         <div class="dl-row">
           <a class="dl-card" id="dl-img" href="#" download="encoded_image.png">
-            <span class="icon">🖼️</span><span>Image</span>
+            <span class="icon">🖼️</span><span>Image 1</span>
           </a>
-          <a class="dl-card" id="dl-vid" href="#" download="encoded_video.avi">
-            <span class="icon">🎥</span><span>Video</span>
+          <a class="dl-card" id="dl-img2" href="#" download="encoded_image2.png">
+            <span class="icon">🖼️</span><span>Image 2</span>
           </a>
           <a class="dl-card" id="dl-aud" href="#" download="encoded_audio.wav">
             <span class="icon">🎵</span><span>Audio</span>
@@ -386,13 +386,13 @@
         <div class="file-box">
           <input type="file" id="d-img" accept=".png" onchange="markFile(this,'lbl-d-img')">
           <div class="file-label" id="lbl-d-img">
-            <span class="icon">🖼️</span><span>Encoded image</span>
+            <span class="icon">🖼️</span><span>Encoded image 1</span>
           </div>
         </div>
         <div class="file-box">
-          <input type="file" id="d-vid" accept="video/*,.avi" onchange="markFile(this,'lbl-d-vid')">
-          <div class="file-label" id="lbl-d-vid">
-            <span class="icon">🎥</span><span>Encoded video</span>
+          <input type="file" id="d-img2" accept=".png" onchange="markFile(this,'lbl-d-img2')">
+          <div class="file-label" id="lbl-d-img2">
+            <span class="icon">🖼️</span><span>Encoded image 2</span>
           </div>
         </div>
         <div class="file-box">
@@ -460,8 +460,8 @@
   // ── reset encrypt ─────────────────────────────────────────────────────────
   function resetEncrypt() {
     document.getElementById('message').value = '';
-    ['e-img', 'e-vid', 'e-aud'].forEach(id => document.getElementById(id).value = '');
-    [['lbl-e-img','🖼️','PNG image'], ['lbl-e-vid','🎥','Video'], ['lbl-e-aud','🎵','WAV audio']].forEach(([id, icon, label]) => {
+    ['e-img', 'e-img2', 'e-aud'].forEach(id => document.getElementById(id).value = '');
+    [['lbl-e-img','🖼️','PNG image 1'], ['lbl-e-img2','🖼️','PNG image 2'], ['lbl-e-aud','🎵','WAV audio']].forEach(([id, icon, label]) => {
       const lbl = document.getElementById(id);
       lbl.classList.remove('selected');
       lbl.innerHTML = `<span class="icon">${icon}</span><span>${label}</span>`;
@@ -476,11 +476,11 @@
     document.getElementById('enc-result').hidden = true;
 
     const message = document.getElementById('message').value.trim();
-    const img = document.getElementById('e-img').files[0];
-    const vid = document.getElementById('e-vid').files[0];
-    const aud = document.getElementById('e-aud').files[0];
+    const img  = document.getElementById('e-img').files[0];
+    const img2 = document.getElementById('e-img2').files[0];
+    const aud  = document.getElementById('e-aud').files[0];
 
-    if (!message || !img || !vid || !aud) {
+    if (!message || !img || !img2 || !aud) {
       showAlert('enc-alert', 'Please fill in the message and select all three cover files.');
       return;
     }
@@ -492,10 +492,10 @@
     progress.hidden = false;
 
     const form = new FormData();
-    form.append('data',  message);
-    form.append('image', img);
-    form.append('video', vid);
-    form.append('audio', aud);
+    form.append('data',   message);
+    form.append('image',  img);
+    form.append('image2', img2);
+    form.append('audio',  aud);
 
     try {
       const res  = await fetch('/encrypt', { method: 'POST', body: form });
@@ -503,11 +503,11 @@
       if (!res.ok) throw new Error(json.detail || 'Encryption failed');
 
       document.getElementById('cipher-display').textContent = json.ciphertext;
-      document.getElementById('dl-img').href = json.encoded_image;
-      document.getElementById('dl-vid').href = json.encoded_video;
-      document.getElementById('dl-aud').href = json.encoded_audio;
+      document.getElementById('dl-img').href  = json.encoded_image;
+      document.getElementById('dl-img2').href = json.encoded_image2;
+      document.getElementById('dl-aud').href  = json.encoded_audio;
       document.getElementById('enc-result').hidden = false;
-      showAlert('enc-alert', 'Done. Copy the ciphertext and download all three files — you need all four to decrypt.', 'success');
+      showAlert('enc-alert', 'Done. Copy the ciphertext and download all three files — you need all of them to decrypt.', 'success');
     } catch (err) {
       showAlert('enc-alert', err.message);
     } finally {
@@ -520,8 +520,8 @@
   // ── reset decrypt ─────────────────────────────────────────────────────────
   function resetDecrypt() {
     document.getElementById('cipher-input').value = '';
-    ['d-img', 'd-vid', 'd-aud'].forEach(id => document.getElementById(id).value = '');
-    [['lbl-d-img','🖼️','Encoded image'], ['lbl-d-vid','🎥','Encoded video'], ['lbl-d-aud','🎵','Encoded audio']].forEach(([id, icon, label]) => {
+    ['d-img', 'd-img2', 'd-aud'].forEach(id => document.getElementById(id).value = '');
+    [['lbl-d-img','🖼️','Encoded image 1'], ['lbl-d-img2','🖼️','Encoded image 2'], ['lbl-d-aud','🎵','Encoded audio']].forEach(([id, icon, label]) => {
       const lbl = document.getElementById(id);
       lbl.classList.remove('selected');
       lbl.innerHTML = `<span class="icon">${icon}</span><span>${label}</span>`;
@@ -536,11 +536,11 @@
     document.getElementById('dec-result').hidden = true;
 
     const ciphertext = document.getElementById('cipher-input').value.trim();
-    const img = document.getElementById('d-img').files[0];
-    const vid = document.getElementById('d-vid').files[0];
-    const aud = document.getElementById('d-aud').files[0];
+    const img  = document.getElementById('d-img').files[0];
+    const img2 = document.getElementById('d-img2').files[0];
+    const aud  = document.getElementById('d-aud').files[0];
 
-    if (!ciphertext || !img || !vid || !aud) {
+    if (!ciphertext || !img || !img2 || !aud) {
       showAlert('dec-alert', 'Please paste the ciphertext and select all three encoded files.');
       return;
     }
@@ -552,7 +552,7 @@
     const form = new FormData();
     form.append('ciphertext',     ciphertext);
     form.append('encoded_image',  img);
-    form.append('encoded_video',  vid);
+    form.append('encoded_image2', img2);
     form.append('encoded_audio',  aud);
 
     try {
